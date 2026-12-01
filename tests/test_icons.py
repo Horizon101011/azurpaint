@@ -152,3 +152,48 @@ def test_cli_missing_optional_skin_does_not_create_output(tmp_path, monkeypatch,
     icons.main()
     assert "SKIP" in capsys.readouterr().err
     assert not (tmp_path / "output").exists()
+
+
+def test_preplanned_portrait_loads_exact_paths_without_dependency_manifest(tmp_path, monkeypatch):
+    from azurpaint import portrait_roi
+    paths = ("painting/wuzang", "custom_builtin", "painting/specific_tex", "ui/formationui_atlas")
+    for path in (*paths, "painting/unused_tex"):
+        bundle = tmp_path / path
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        bundle.write_bytes(b"fixture")
+    loaded = []
+
+    class FakeAzurpaint:
+        def __init__(self, assets, prefab):
+            assert (assets, prefab) == (tmp_path, Path(paths[0]))
+        def load(self, inputs):
+            loaded.extend(inputs)
+        def check_dependency(self):
+            return True
+
+    monkeypatch.setattr(icons, "configure_unity_version", lambda *_args, **_kwargs: "2022.3.51f1")
+    monkeypatch.setattr(icons, "PaintingDependencies", lambda *_: pytest.fail("renderer reopened the index"))
+    monkeypatch.setitem(sys.modules, "azurpaint.main", SimpleNamespace(Azurpaint=FakeAzurpaint))
+    monkeypatch.setattr(portrait_roi, "render_portrait_roi", lambda *args, **kwargs: (Image.new("RGB", (154,190)), {}))
+    renderer = icons.IconRenderer(tmp_path, "portrait", unity_version="2022.3.51f1")
+    image, _ = renderer.render("wuzang", "bg.png", required_paths=paths)
+    assert image.size == (154, 190)
+    assert loaded == list(paths[1:-1])
+    (tmp_path / "custom_builtin").unlink()
+    with pytest.raises(FileNotFoundError, match="custom_builtin"):
+        renderer.render("wuzang", "bg.png", required_paths=paths)
+
+
+def test_supplied_plan_cannot_borrow_unlisted_bundles(tmp_path):
+    touch_asset(tmp_path, "squareicon", "skin")
+    touch_asset(tmp_path, "ui", "levelfleetselectview")
+    touch_asset(tmp_path, "other", "unused")
+    renderer = icons.IconRenderer(tmp_path, "squareicon")
+    main = "squareicon/skin"
+    ui = "ui/levelfleetselectview"
+    with pytest.raises(ValueError, match="must include"):
+        renderer.render("skin", "bg.png", required_paths=(main,))
+    with pytest.raises(ValueError, match="Unexpected bundles"):
+        renderer.render("skin", "bg.png", required_paths=(main, ui, "other/unused"))
+    with pytest.raises(ValueError, match="No Unity engine version in plan"):
+        renderer.render("skin", "bg.png", required_paths=(main, ui))

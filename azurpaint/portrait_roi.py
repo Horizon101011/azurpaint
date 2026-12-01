@@ -356,7 +356,9 @@ def render_portrait_roi(
             f"matrix={matrix.tolist()}"
         )
     if portrait_background is None:
-        portrait_background = Path(az.path) / "ui" / "formationui_atlas"
+        from .asset_plan import UI_BUNDLES
+
+        portrait_background = Path(az.path) / UI_BUNDLES["portrait"]
     final, ui_meta = compose_portrait_layers(
         painting, background, portrait_background, ui_scale=ui_scale,
     )

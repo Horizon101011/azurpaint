@@ -97,3 +97,31 @@ python -m pytest -q tests/test_portrait.py tests/test_portrait_roi.py \
 
 The tests use extracted Prefab geometry fixtures and synthetic image layers;
 real AssetBundles must still be checked in the target client's environment.
+
+## Planning bundles for batch rendering
+
+`icon_candidates(skin, kind)` lists the candidate main AssetBundle paths. Check
+availability in your client manifests before requesting a plan. Portrait may
+also have a `_n` variant. Each plan includes the main bundle, its required
+inputs and the UI bundle used for the selected kind. The caller provides the
+rarity background image separately.
+
+```python
+from azurpaint.asset_plan import ClientAssetIndex, icon_candidates
+from azurpaint.icons import IconRenderer
+
+index = ClientAssetIndex.from_files("AssetBundles/dependencies", "ShareCfg/painting_filte_map.json")
+main, _ = icon_candidates("ruifeng", "portrait")
+paths = index.plan("portrait", main)
+
+# Stage these exact files under one local root, preserving their relative paths.
+renderer = IconRenderer("staged/AssetBundles", "portrait", unity_version="2022.3.51f1")
+image, metadata = renderer.render("ruifeng", "rarity.png", required_paths=paths)
+```
+
+A batch may pass `filter_map` as a converted JSON path or a dictionary. For a
+local standalone render, the optional `--filter-map` CLI argument adds Lua
+texture associations to the client's bundle declarations. When a plan is
+supplied, the staged folder needs only its listed bundles. If every header in
+that plan omits its engine version, pass the version obtained from the source
+client to `IconRenderer`.
