@@ -117,8 +117,8 @@ class GameObject:
   def root(self) -> "GameObject":
     root = self
 
-    while self.parent:
-      root = self.parent
+    while root.parent is not None:
+      root = root.parent
 
     return root
 
