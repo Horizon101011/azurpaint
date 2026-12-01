@@ -4,8 +4,9 @@ from typing import Any, cast
 
 from UnityPy import Environment, classes
 from UnityPy.enums import ClassIDType
-from UnityPy.files import ObjectReader
+from UnityPy.files import File, ObjectReader, SerializedFile
 
+from ..asset_plan import painting_face_candidates
 from ..exception import PrefabNotFound
 from ..types import PathLike
 
@@ -24,6 +25,7 @@ class AssetReader:
   def __init__(self, path: PathLike, prefab: PathLike) -> None:
     self.files = []
     self.face = {}
+    self._face_sprites: dict[int, ObjectReader[classes.Sprite]] = {}
     self.path = Path(path)
     self.prefab = Path(prefab)
 
@@ -102,11 +104,13 @@ class AssetReader:
 
     # is_dependencies is not used, it's a bit complicated with azurlane assets
     # since some asset like paintingface is not an direct dependency for a lot ship
-    self.environment.load_file(path.as_posix())
+    bundle = self.environment.load_file(path.as_posix())
     self.files.append(path.relative_to(self.path).as_posix())
 
     if is_face or path.is_relative_to(Path(self.path, "paintingface")):
-      self.face = self._get_face(path)
+      if not isinstance(bundle, File):
+        raise ValueError(f"Could not read Painting face bundle: {path}")
+      self.face = self._get_face(bundle)
 
     return path
 
@@ -131,18 +135,21 @@ class AssetReader:
 
     return files
 
-  def _get_face(self, path: Path) -> dict[str, int]:
+  def _get_face(self, bundle: File) -> dict[str, int]:
+    # Unity path IDs are local to a serialized file. Index the loaded face
+    # bundle itself, whose internal CAB name can differ from its filename.
+    objects = bundle.objects.values() if isinstance(bundle, SerializedFile) else bundle.get_objects()
     face: dict[str, int] = {}
-
-    for obj in cast(list[ObjectReader[Any]], self.environment.objects):
+    self._face_sprites.clear()
+    for obj in objects:
       if obj.type != ClassIDType.Sprite:
         continue
 
-      obj = cast(ObjectReader[classes.Sprite], obj)
-
-      if obj.assets_file and (obj.assets_file.name == path.name):  # type: ignore
-        sprite_obj = obj.parse_as_object()
-        face[sprite_obj.m_Name] = obj.path_id
+      name = obj.peek_name()
+      if name is None:
+        name = obj.parse_as_object().m_Name
+      face[name] = obj.path_id
+      self._face_sprites[obj.path_id] = obj
 
     return {key: face[key] for key in sorted(face.keys())}
 
@@ -150,28 +157,10 @@ class AssetReader:
     if len(self.face):
       return
 
-    files = self._gather_files(["paintingface"])
-    prefab_face = Path("paintingface", self.prefab.name).as_posix()
-
-    if prefab_face in files:
-      self.load(prefab_face, is_face=True)
-      return
-
-    if not force:
-      return
-
-    possible_name: list[str] = [prefab_face]
-
-    while "_" in prefab_face:
-      prefab_face = prefab_face.rsplit("_", 1)[0]
-      possible_name.append(prefab_face)
-
-    matches: list[str] = [file for file in files if file in possible_name]
-
-    if len(matches) == 0:
-      return
-
-    self.load(max(matches, key=len), is_face=True)
+    for candidate in painting_face_candidates(self.prefab.name, force=force):
+      if (self.path / candidate).is_file():
+        self.load(candidate, is_face=True)
+        return
 
   def find_dependencies(self) -> tuple[set[str], set[str]]:
     """
@@ -207,12 +196,16 @@ class AssetReader:
 
     self.loads(dependencies)
 
-  def get_object_by_path_id(self, path_id: int) -> Any:
+  def get_object_by_path_id(self, path_id: int, *, face: bool = False) -> Any:
+    if face and path_id in self._face_sprites:
+      return self._face_sprites[path_id].parse_as_object()
     for obj in cast(list[ObjectReader[Any]], self.environment.objects):
       if obj.path_id == path_id:
         return obj.parse_as_object()
 
   def get_object_by_name(self, name: str, type: ClassIDType) -> Any:
+    if type == ClassIDType.Sprite and name in self.face:
+      return self.get_object_by_path_id(self.face[name], face=True)
     for obj in cast(list[ObjectReader[Any]], self.environment.objects):
       try:
         if obj.type != type:

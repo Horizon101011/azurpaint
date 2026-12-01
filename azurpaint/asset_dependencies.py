@@ -94,7 +94,9 @@ class PaintingDependencies:
     def get(self, painting: str) -> tuple[str, ...]:
         path = f"painting/{painting}".lower()
         try:
-            resources = self._index.painting_resources(path)
+            resources = self._index.painting_resources(
+                path, has_asset=lambda candidate: (self.assets / candidate).is_file(),
+            )
         except KeyError:
             return ()
         return tuple(sorted(resources - {path}))

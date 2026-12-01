@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,15 @@ UI_BUNDLES = {
     "squareicon": "ui/levelfleetselectview",
 }
 KINDS = tuple(UI_BUNDLES)
+
+
+def painting_face_candidates(skin: str, *, force: bool = True) -> tuple[str, ...]:
+    """Match the prefab name first, then try each shorter variant name."""
+    paths = [f"paintingface/{skin}"]
+    while force and "_" in skin:
+        skin = skin.rsplit("_", 1)[0]
+        paths.append(f"paintingface/{skin}")
+    return tuple(paths)
 
 
 def icon_candidates(skin: str, kind: str) -> tuple[str, ...]:
@@ -104,16 +114,20 @@ class ClientAssetIndex:
             raise ValueError(f"MonoBehaviour not found in {bundle}")
         return _build_index(obj.parse_as_dict(), _filter_groups(filter_map))
 
-    def plan(self, kind: str, main_path: str) -> tuple[str, ...]:
+    def plan(
+        self, kind: str, main_path: str, *, has_asset: Callable[[str], bool] | None = None,
+    ) -> tuple[str, ...]:
         """Return the main bundle, its required inputs, and the UI prefab."""
         _validate_main(kind, main_path)
         shared = UI_BUNDLES[kind]
         if kind != "portrait":
             return (main_path, shared)
-        deps = self.painting_resources(main_path) - {main_path, shared}
+        deps = self.painting_resources(main_path, has_asset=has_asset) - {main_path, shared}
         return (main_path, *sorted(deps), shared)
 
-    def painting_resources(self, painting_path: str) -> set[str]:
+    def painting_resources(
+        self, painting_path: str, *, has_asset: Callable[[str], bool] | None = None,
+    ) -> set[str]:
         """Resolve a Painting variant, including textures linked through the Lua table."""
         painting_path = normalize_painting_path(painting_path)
         if painting_path not in self.linker:
@@ -129,6 +143,17 @@ class ClientAssetIndex:
             for prefab in self.linker[painting_path]:
                 resources.update(self.dependent.get(prefab, {prefab}))
 
+        resources = self._dependency_closure(resources)
+        if not any(path.startswith("paintingface/") for path in resources):
+            available = self.manifest_dependencies.__contains__ if has_asset is None else has_asset
+            skin = painting_path.removeprefix("painting/")
+            for face in painting_face_candidates(skin):
+                if available(face):
+                    resources.update(self._dependency_closure({face}))
+                    break
+        return resources
+
+    def _dependency_closure(self, resources: set[str]) -> set[str]:
         # The renderer checks each declared CAB. Walk dependency edges in their
         # original direction, including edges on shared materials and textures.
         pending = list(resources)

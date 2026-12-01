@@ -4,7 +4,7 @@ from typing import cast
 from PIL import Image
 from UnityPy.classes import GameObject as UnityGameObject
 from UnityPy.classes import RectTransform as UnityRectTransform
-from UnityPy.classes import Sprite, Texture2D
+from UnityPy.classes import Sprite
 from UnityPy.classes import Transform as UnityTransform
 from UnityPy.enums import ClassIDType
 
@@ -15,7 +15,7 @@ from ..exception import (
   TransformNotFound,
 )
 from .AssetReader import AssetReader
-from .MeshImage import MeshImage
+from .MeshImage import MeshImage, sprite_texture_image
 from .RectTransform import RectTransform as TypeRectTransform
 from .Vector2 import Vector2
 
@@ -59,6 +59,7 @@ class GameObject:
     self.RectTransform = None
     self.MonoBehaviour = None
     self.image = None
+    self._sprite: Sprite | None = None
     self.scale = Vector2.one()
     self.size = Vector2.zero()
     self.local_offset = Vector2.zero()
@@ -82,14 +83,13 @@ class GameObject:
     if self.parent and not self.parent.is_root:
       self.scale *= self.parent.scale
 
-    if not (self.is_root or self.active):
+    if not self._render_enabled:
       return
 
     try:
       self.MonoBehaviour = MeshImage(self.reader, gameobject=gameobject)
-
-      if self.is_root or self.active:
-        self.image = self.MonoBehaviour.image
+      self.image = self.MonoBehaviour.image
+      self._sprite = self.MonoBehaviour.Sprite
 
       if self.image:
         self.size = Vector2.from_value(self.image.size)
@@ -126,6 +126,13 @@ class GameObject:
   def is_root(self) -> bool:
     return bool(self.parent is None)
 
+  @property
+  def _render_enabled(self) -> bool:
+    # The root supplies the painting canvas. A disabled child hides its whole subtree.
+    if self.parent is None:
+      return True
+    return self.active and self.parent._render_enabled
+
   def change_face(self, path_id: int) -> bool:
     if self.name != "face":
       gameobject = self.root.find_child("face")
@@ -137,20 +144,21 @@ class GameObject:
 
       return gameobject.change_face(path_id=path_id)
 
-    sprite: Sprite | None = self.reader.get_object_by_path_id(path_id=path_id)
+    if self.parent is not None and not self.parent._render_enabled:
+      return False
+
+    sprite: Sprite | None = self.reader.get_object_by_path_id(path_id=path_id, face=True)
 
     if not sprite:
       return False
 
-    texture_reader = sprite.m_RD.texture.deref()
-
-    if not texture_reader:
+    image = sprite_texture_image(sprite)
+    if image is None:
       return False
 
-    texture2d = cast(Texture2D, texture_reader.parse_as_object())
-
     self.active = True
-    self.image = texture2d.image
+    self.image = image
+    self._sprite = sprite
     self.size = Vector2.from_value(self.image.size)
 
     if not self.RectTransform:
@@ -276,9 +284,29 @@ class GameObject:
 
     return size_offset
 
-  def yield_layers(self) -> Generator["GameObject", None, None]:
-    if self.image:
+  def _is_hx_layer(self) -> bool:
+    node = self
+    while True:
+      if "hx" in node.name.casefold():
+        return True
+      # The root names the whole prefab. It only labels its own draw call.
+      if node.parent is None or node.parent.is_root:
+        break
+      node = node.parent
+
+    sprite = self._sprite
+    if sprite is None:
+      return False
+    if "hx" in sprite.m_Name.casefold():
+      return True
+    # A packed sprite can have a null direct texture and share an atlas with
+    # unrelated layers. Its individual sprite name still identifies the layer.
+    texture = sprite.m_RD.texture
+    return bool(texture and "hx" in (texture.deref().peek_name() or "").casefold())
+
+  def yield_layers(self, *, include_hx: bool = True) -> Generator["GameObject", None, None]:
+    if self.image and (include_hx or not self._is_hx_layer()):
       yield self
 
     for child in self.children:
-      yield from child.yield_layers()
+      yield from child.yield_layers(include_hx=include_hx)

@@ -45,6 +45,12 @@ class Azurpaint:
     if not hasattr(self, "_gameobject"):
       self._gameobject = GameObject(self.reader, self.reader.root)
       self._gameobject.retrieve_children()
+      if "0" in self.face:
+        face = self._gameobject.find_child("face")
+        if face is not None and face.RectTransform is not None and face.image is None:
+          # A prefab may start with its face slot disabled. Use the ordinary
+          # expression switch before computing the canvas and crop geometry.
+          face.change_face(self.face["0"])
       self._gameobject.calculate_local_offset()
       self._gameobject.calculate_global_offset()
 
@@ -77,7 +83,8 @@ class Azurpaint:
 
     if expression not in self.face:
       if expression == "0":
-        del self._gameobject
+        if hasattr(self, "_gameobject"):
+          del self._gameobject
         self.gameobject  # noqa: B018
         return True
 
@@ -94,13 +101,13 @@ class Azurpaint:
   def load(self, path: PathLike | Iterable[PathLike]) -> list[Path]:
     return self.reader.loads(path)
 
-  def create(self, trim: bool = True, downscale: bool = True) -> Image.Image:
+  def create(self, trim: bool = True, downscale: bool = True, *, include_hx: bool = True) -> Image.Image:
     gameobject = self.gameobject
 
     canvas_size = gameobject.get_biggset_size().as_size()
     canvas = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
 
-    for layer in gameobject.yield_layers():
+    for layer in gameobject.yield_layers(include_hx=include_hx):
       if layer.image:
         canvas.alpha_composite(layer.image, layer.global_offset.as_size())
 

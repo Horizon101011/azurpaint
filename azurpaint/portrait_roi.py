@@ -270,7 +270,7 @@ def _compose_layers_in_roi(
     total = 0
     used = 0
     pixels = 0
-    for layer in root.yield_layers():
+    for layer in root.yield_layers(include_hx=False):
         img = layer.image
         if img is None:
             continue

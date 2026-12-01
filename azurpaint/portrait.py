@@ -224,7 +224,7 @@ def render_portrait(
   root = az.gameobject
   marker = _node_biandui(root)
   mat, geometry = portrait_painting_matrix(marker, ui_scale=ui_scale)
-  raw = az.create(trim=False, downscale=False)
+  raw = az.create(trim=False, downscale=False, include_hx=False)
   if raw.mode != "RGBA":
     raw = raw.convert("RGBA")
   mx, my = geometry["marker_center_canvas"]

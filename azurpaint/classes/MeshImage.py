@@ -15,6 +15,17 @@ TR = re.compile(r"vt ")
 SR = re.compile(r" ")
 
 
+def sprite_texture_image(sprite: classes.Sprite) -> Image.Image | None:
+  texture = sprite.m_RD.texture
+  if texture:
+    # Painting meshes use UVs in the original texture.
+    return texture.deref_parse_as_object().image
+  if sprite.m_SpriteAtlas or sprite.m_AtlasTags:
+    # Packed sprites can store their pixels exclusively in a SpriteAtlas.
+    return sprite.image
+  return None
+
+
 class MeshImage:
   reader: AssetReader
 
@@ -63,13 +74,9 @@ class MeshImage:
 
     self.Mesh = self.load_mesh()
 
-    texture_reader = self.Sprite.m_RD.texture.deref()
-
-    if not texture_reader:
+    self.image = sprite_texture_image(self.Sprite)
+    if self.image is None:
       return
-
-    texture2d = cast(classes.Texture2D, texture_reader.parse_as_object())
-    self.image = texture2d.image
 
     if self.Mesh:
       self.image = self.reconstruct_image_mesh(image=self.image, mesh=self.Mesh)
@@ -114,10 +121,11 @@ class MeshImage:
     if not hasattr(self.MonoBehaviour, "m_Sprite"):
       return None
 
-    if not isinstance(self.MonoBehaviour.m_Sprite, classes.PPtr):  # type: ignore
+    sprite_ptr = self.MonoBehaviour.m_Sprite  # type: ignore
+    if not isinstance(sprite_ptr, classes.PPtr) or not sprite_ptr:
       return None
 
-    sprite_reader = self.MonoBehaviour.m_Sprite.deref()  # type: ignore
+    sprite_reader = sprite_ptr.deref()
 
     if not sprite_reader:
       return None
@@ -147,12 +155,7 @@ class MeshImage:
   def load_face(self, expression: str) -> classes.Sprite | None:
     self.Sprite = self.reader.get_object_by_name(name=expression, type=ClassIDType.Sprite)
 
-    if self.Sprite:
-      texture_reader = self.Sprite.m_RD.texture.deref()
-
-      if texture_reader:
-        texture2d = cast(classes.Texture2D, texture_reader.parse_as_object())
-        self.image = texture2d.image
+    self.image = sprite_texture_image(self.Sprite) if self.Sprite else None
 
     return self.Sprite
 
