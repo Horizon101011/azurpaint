@@ -76,38 +76,25 @@ def configure_unity_version(
 
 
 class PaintingDependencies:
-    """Exact dependency lookup from AssetBundles/dependencies."""
+    """Compatibility interface for standalone Painting callers."""
 
-    def __init__(self, assets: str | Path):
+    def __init__(self, assets: str | Path, filter_map=None):
+        from .asset_plan import ClientAssetIndex
+
         self.assets = Path(assets)
-        bundle = self.assets / "dependencies"
-        if not bundle.is_file():
-            raise FileNotFoundError(
-                f"Missing Painting dependency manifest: {bundle}"
-            )
-        import UnityPy
+        self._index = ClientAssetIndex._from_configured_bundle(self.assets / "dependencies", filter_map)
 
-        env = UnityPy.load(str(bundle))
-        obj = next((obj for obj in env.objects if obj.type.name == "MonoBehaviour"), None)
-        if obj is None:
-            raise ValueError(f"MonoBehaviour not found in {bundle}")
-        data = obj.parse_as_dict()
-        keys = set(data["m_Keys"])
-        self.mapping: dict[str, tuple[str, ...]] = {}
-        for entry in data["m_Values"]:
-            source = str(entry["m_FileName"]).replace("\\", "/")
-            if "/painting/" in source:
-                source = "painting/" + source.split("/painting/", 1)[1]
-            if not source.startswith("painting/"):
-                continue
-            deps = tuple(entry["m_Dependencies"])
-            for dependency in deps:
-                if dependency not in keys:
-                    raise ValueError(f"Dependency {dependency!r} absent from manifest keys")
-            self.mapping[source] = tuple(
-                dep for dep in deps if not dep.startswith("artresource")
-            )
+    @property
+    def mapping(self) -> dict[str, tuple[str, ...]]:
+        return {
+            path: self.get(path.removeprefix("painting/"))
+            for path in self._index.manifest_dependencies if path.startswith("painting/")
+        }
 
     def get(self, painting: str) -> tuple[str, ...]:
-        """Return paths for an exact Painting resource key (possibly empty)."""
-        return self.mapping.get(f"painting/{painting}", ())
+        path = f"painting/{painting}".lower()
+        try:
+            resources = self._index.painting_resources(path)
+        except KeyError:
+            return ()
+        return tuple(sorted(resources - {path}))
