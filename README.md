@@ -69,3 +69,7 @@ if __name__ == '__main__':
   # will raise PrefabNotFound if file is not an prefab
   extract('path_to/AssetBundles', 'painting/tashigan')
 ```
+
+## Prefab-aligned icon rendering
+
+See [README_ICONS.md](README_ICONS.md) for the `portrait`, `shipyardicon`, and `squareicon` renderers.

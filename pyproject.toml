@@ -31,7 +31,9 @@ classifiers = [
 ]
 dependencies = [
   "pillow",
-  "unitypy==1.25.0"
+  "unitypy==1.25.0",
+  "numpy",
+  "opencv-python-headless"
 ]
 dynamic = ["version"]
 
