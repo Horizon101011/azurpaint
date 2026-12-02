@@ -179,6 +179,16 @@ def load_shipyard_sprite(bundle: str | Path, *, expected_name: str | None = None
             obj for obj in sprites
             if str(obj.read_typetree().get("m_Name", obj.read_typetree().get("#427", ""))).lower() == expected_name.lower()
         ]
+    if len(sprites) > 1:
+        # Normal and FanHX sprites can share a name. The bundle's container
+        # records which asset path owns each Sprite.
+        hx_sprites = {
+            id(pointer.deref())
+            for path, pointer in env.container.items()
+            if path.replace("\\", "/").lower().startswith("assets/rescategories/fanhx/")
+            and pointer.type.name == "Sprite"
+        }
+        sprites = [obj for obj in sprites if id(obj) not in hx_sprites]
     if len(sprites) != 1:
         raise ValueError(
             f"Expected one shipyardicon Sprite"
