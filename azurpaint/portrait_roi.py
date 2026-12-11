@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 PORTRAIT_SIZE = (154, 190)
 CROP_Y = 181.0
 UI_SCALE = 2.0 / 3.0
-PORTRAIT_BG_SPRITE_PATH_ID = 6399283687414366503
 # Keep the legacy vanguard-aligned registration as the single canonical target.
 MASK_X = 687.666666666667
 CROP_X = 688.0
@@ -130,7 +129,7 @@ def _background_warp(
 
 
 def _load_portrait_bg(
-  source: str | Path | Image.Image, *, path_id: int = PORTRAIT_BG_SPRITE_PATH_ID
+  source: str | Path | Image.Image, *, path_id: int | None = None
 ) -> Image.Image:
   """Load an already extracted Sprite PNG or a raw formationui_atlas Bundle."""
   if isinstance(source, Image.Image):
@@ -142,19 +141,15 @@ def _load_portrait_bg(
   import UnityPy
 
   env = UnityPy.load(str(source))
+  # Sprite PathIDs change when the client rebuilds the atlas.
   candidates = [
     obj for obj in env.objects
-    if obj.type.name == "Sprite" and obj.path_id == path_id
+    if obj.type.name == "Sprite" and (path_id is None or obj.path_id == path_id)
+    and obj.peek_name() == "fleet_bg"
   ]
   if len(candidates) != 1:
-    raise ValueError(
-      f"Cannot find fleet_bg Sprite PathID={path_id} in {source} "
-      f"(found {len(candidates)})"
-    )
-  sprite = candidates[0].parse_as_object()
-  if sprite.m_Name != "fleet_bg":
-    raise ValueError(f"Unexpected Sprite at {path_id}: {sprite.m_Name}")
-  return sprite.image.convert("RGBA")
+    raise ValueError(f"Expected one fleet_bg Sprite in {source}, found {len(candidates)}")
+  return candidates[0].parse_as_object().image.convert("RGBA")
 
 
 

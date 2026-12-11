@@ -214,3 +214,23 @@ def test_transparent_painting_fails_loudly(monkeypatch):
             background=Image.new("RGBA", (180, 256)),
             portrait_background=Image.new("RGBA", (62, 77)),
         )
+
+
+@pytest.mark.parametrize("module", [portrait, portrait_roi])
+def test_fleet_background_tracks_sprite_name_across_atlas_rebuilds(monkeypatch, module):
+    image = Image.new("RGBA", (62, 77), (255, 255, 255, 26))
+
+    def sprite(path_id, name):
+        return SimpleNamespace(
+            type=SimpleNamespace(name="Sprite"), path_id=path_id,
+            peek_name=lambda: name, parse_as_object=lambda: SimpleNamespace(image=image),
+        )
+
+    objects = [sprite(6399283687414366503, "other"), sprite(4718087190694281236, "fleet_bg")]
+    monkeypatch.setattr("UnityPy.load", lambda _: SimpleNamespace(objects=objects))
+    assert module._load_portrait_bg("formationui_atlas") == image
+    with pytest.raises(ValueError, match="found 0"):
+        module._load_portrait_bg("formationui_atlas", path_id=6399283687414366503)
+    objects.append(sprite(7, "fleet_bg"))
+    with pytest.raises(ValueError, match="found 2"):
+        module._load_portrait_bg("formationui_atlas")
