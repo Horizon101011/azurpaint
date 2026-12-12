@@ -37,6 +37,7 @@ class IconRenderer:
         self._resolved_version: str | None = None
         self._formation_backdrop: Image.Image | None = None
         self._rarity_sprites: dict[str, Image.Image] = {}
+        self._scene_cabs: dict[str, set[str]] = {}
 
     def _portrait_rarity_sprite(self, bundle: str, name: str) -> Image.Image:
         if bundle not in self._rarity_sprites:
@@ -135,10 +136,21 @@ class IconRenderer:
             if dependencies:
                 az.load(dependencies)
             if not az.check_dependency():
-                unresolved = sorted(set(az.dependencies) - set(az.cabs))
-                raise RuntimeError(
-                    f"Unresolved Painting CAB dependencies for {painting}: {unresolved}"
-                )
+                unresolved = set(az.dependencies) - set(az.cabs)
+                if native:
+                    # A scene bundle can also provide a serialized reference of the Painting.
+                    for path in shared:
+                        if path not in self._scene_cabs:
+                            self._scene_cabs[path] = set(az.reader.get_cabs(self.assets / path))
+                        if not unresolved.isdisjoint(self._scene_cabs[path]):
+                            az.load(path)
+                            unresolved.difference_update(az.cabs)
+                            if not unresolved:
+                                break
+                if unresolved:
+                    raise RuntimeError(
+                        f"Unresolved Painting CAB dependencies for {painting}: {sorted(unresolved)}"
+                    )
             if not native:
                 return render_portrait_roi(az, background=bg)
             from .portrait_roi import load_formation_backdrop
