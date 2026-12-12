@@ -7,12 +7,15 @@ changing the production rendering path.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
 from PIL import Image
+
+from .native_ui import SimpleImage, Sprite, blend_opaque, pixel_centers
 
 if TYPE_CHECKING:
     from .main import Azurpaint
@@ -24,6 +27,10 @@ UI_SCALE = 2.0 / 3.0
 # Keep the legacy vanguard-aligned registration as the single canonical target.
 MASK_X = 687.666666666667
 CROP_X = 688.0
+# Fixed portrait crops for the main and vanguard cards at 1280x720.
+FORMATION_SLOT_X = (63, 249, 435, 688, 874, 1060)
+FORMATION_REFERENCE_SIZE = (1920, 1080)
+CANVAS_REFERENCE_PIXELS_PER_UNIT = 100
 
 
 def _node_biandui(root: Any) -> Any:
@@ -171,31 +178,201 @@ def _portrait_bg_center_rgba(sprite: Image.Image) -> tuple[int, int, int, int]:
   return tuple(int(c) for c in sprite.convert("RGBA").getpixel((x, y)))
 
 
+def _component(node: Any, kind: str, field: str | None = None) -> Any:
+    matches = []
+    for pair in node.m_Component:
+        reader = pair.component.deref()
+        if reader.type.name == kind and (field is None or field in reader.parse_as_dict()):
+            matches.append(reader)
+    if len(matches) != 1:
+        raise ValueError(f"Expected one {kind} component at FormationUI/{node.m_Name}")
+    return matches[0].parse_as_object()
+
+
+def _formation_child(node: Any, *names: str) -> Any:
+    for name in names:
+        transform = _component(node, "RectTransform")
+        children = [ptr.deref_parse_as_object().m_GameObject.deref_parse_as_object()
+                    for ptr in transform.m_Children]
+        matches = [child for child in children if child.m_Name == name]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one FormationUI/{node.m_Name}/{name} node")
+        node = matches[0]
+    return node
+
+
+def _formation_rect(
+    node: Any, parent: tuple[float, float, float, float]
+) -> tuple[float, float, float, float]:
+    transform = _component(node, "RectTransform")
+    rotation = transform.m_LocalRotation
+    if not np.allclose([rotation.x, rotation.y, rotation.z, abs(rotation.w)], [0, 0, 0, 1]):
+        raise ValueError(f"Unsupported rotation at FormationUI/{node.m_Name}")
+    parent_x, parent_y, parent_width, parent_height = parent
+    axes = []
+    for axis, parent_size in (("x", parent_width), ("y", parent_height)):
+        lo = getattr(transform.m_AnchorMin, axis)
+        hi = getattr(transform.m_AnchorMax, axis)
+        pivot = getattr(transform.m_Pivot, axis)
+        position = getattr(transform.m_AnchoredPosition, axis)
+        size = (hi - lo) * parent_size + getattr(transform.m_SizeDelta, axis)
+        size *= getattr(transform.m_LocalScale, axis)
+        origin = (lo + (hi - lo) * pivot) * parent_size + position - pivot * size
+        axes.append((origin, size))
+    (left, width), (bottom, height) = axes
+    return parent_x + left, parent_y + parent_height - bottom - height, width, height
+
+
+def _formation_sprite(image: Any, expected: str) -> Any:
+    sprite = image.m_Sprite.deref_parse_as_object()
+    if sprite.m_Name != expected:
+        raise ValueError(f"Expected FormationUI Sprite {expected!r}, found {sprite.m_Name!r}")
+    return sprite
+
+
+def _formation_style(node: Any, image: Any, *, sliced: bool = False) -> SimpleImage:
+    if image.m_Type != int(sliced) or image.m_UseSpriteMesh or image.m_Material:
+        raise ValueError(f"Unexpected Image settings at FormationUI/{node.m_Name}")
+    pivot = _component(node, "RectTransform").m_Pivot
+    rgba = image.m_Color
+    return SimpleImage(not sliced and bool(image.m_PreserveAspect), (pivot.x, pivot.y),
+                       (rgba.r, rgba.g, rgba.b, rgba.a))
+
+
+def _formation_slice_center(
+    node: Any,
+    rect: tuple[float, float, float, float],
+    name: str,
+    textures: dict[int, np.ndarray],
+) -> tuple[Sprite, tuple[float, float, float, float], SimpleImage]:
+    """Resolve the stretched center of a nine-sliced Image behind the six ROIs."""
+    image = _component(node, "MonoBehaviour", "m_Sprite")
+    asset = _formation_sprite(image, name)
+    sprite = Sprite.from_asset(asset, textures)
+    border = asset.m_Border
+    texture_x, texture_y, width, height = sprite.texture_rect
+    inner_width = width - border.x - border.z
+    inner_height = height - border.y - border.w
+    center = replace(
+        sprite,
+        logical_size=(inner_width, inner_height),
+        texture_rect=(texture_x + border.x, texture_y + border.y, inner_width, inner_height),
+        trim=(0, 0),
+    )
+    x, y, w, h = rect
+    pixels_per_unit = asset.m_PixelsToUnits * image.m_PixelsPerUnitMultiplier
+    size_scale = CANVAS_REFERENCE_PIXELS_PER_UNIT / pixels_per_unit
+    destination = (
+        (x + border.x * size_scale) * UI_SCALE,
+        (y + border.w * size_scale) * UI_SCALE,
+        (w - (border.x + border.z) * size_scale) * UI_SCALE,
+        (h - (border.y + border.w) * size_scale) * UI_SCALE,
+    )
+    return center, destination, _formation_style(node, image, sliced=True)
+
+
+def load_formation_backdrop(assets: str | Path) -> Image.Image:
+    """Render the static FormationUI backdrop averaged across its six portrait slots."""
+    import UnityPy
+
+    root = Path(assets)
+    env = UnityPy.load(*(str(root / p) for p in (
+        "ui/formationui", "ui/formationui_atlas", "commonbg/formation_bg", "ui/commonui_atlas",
+    )))
+    scenes = [r for r in env.objects if r.type.name == "GameObject"
+              and r.peek_name() == "FormationUI"]
+    if len(scenes) != 1:
+        raise ValueError(f"Expected one FormationUI Prefab in {root}")
+    scene = scenes[0].parse_as_object()
+
+    textures: dict[int, np.ndarray] = {}
+    stage_node = _formation_child(scene, "bg")
+    stage_image = _component(stage_node, "MonoBehaviour", "m_Sprite")
+    stage_sprite = Sprite.from_asset(_formation_sprite(stage_image, "formation_bg"), textures)
+    stage_style = _formation_style(stage_node, stage_image)
+    fitter = _component(stage_node, "MonoBehaviour", "m_AspectRatio")
+    if fitter.m_AspectMode != 4:
+        raise ValueError("FormationUI background must use EnvelopeParent")
+    reference_width, reference_height = FORMATION_REFERENCE_SIZE
+    screen_width, screen_height = reference_width * UI_SCALE, reference_height * UI_SCALE
+    stage_height = max(screen_height, screen_width / fitter.m_AspectRatio)
+    stage_width = max(screen_width, screen_height * fitter.m_AspectRatio)
+    stage_rect = ((screen_width - stage_width) / 2, (screen_height - stage_height) / 2,
+                  stage_width, stage_height)
+
+    adapt = _formation_child(scene, "adapt")
+    grid = _formation_child(adapt, "bg_fleet")
+    grid_image = _component(grid, "MonoBehaviour", "m_Sprite")
+    grid_sprite = Sprite.from_asset(_formation_sprite(grid_image, "grid_main"), textures)
+    grid_style = _formation_style(grid, grid_image)
+    reference = (0, 0, reference_width, reference_height)
+    adapt_rect = _formation_rect(adapt, reference)
+    gx, gy, gw, gh = _formation_rect(grid, adapt_rect)
+    grid_rect = gx * UI_SCALE, gy * UI_SCALE, gw * UI_SCALE, gh * UI_SCALE
+
+    blur = _formation_child(scene, "blur_panel")
+    details = _formation_child(blur, "attr_frame")
+    details_rect = _formation_rect(details, _formation_rect(blur, reference))
+    dimmer, dimmer_rect, dimmer_style = _formation_slice_center(
+        details, details_rect, "white_dot", textures,
+    )
+    panels = []
+    for name in ("main", "vanguard"):
+        group = _formation_child(details, name)
+        panel = _formation_child(group, "bg")
+        panel_rect = _formation_rect(panel, _formation_rect(group, details_rect))
+        panels.append(_formation_slice_center(panel, panel_rect, "fleet_bg", textures))
+
+    width, height = PORTRAIT_SIZE
+    xx, yy = pixel_centers(PORTRAIT_SIZE)
+    bottom = np.zeros((height, width, 3), dtype=np.float32)
+    # The live blur and fleet models are not part of the cached background.
+    for index, x0 in enumerate(FORMATION_SLOT_X):
+        slot = xx + x0, yy + CROP_Y
+        stage = stage_sprite.sample(stage_rect, slot, stage_style)
+        rendered = stage[..., :3] * (stage[..., 3:4] / 255)
+        rendered = blend_opaque(rendered, grid_sprite.sample(grid_rect, slot, grid_style))
+        rendered = blend_opaque(rendered, dimmer.sample(dimmer_rect, slot, dimmer_style))
+        panel_sprite, panel_rect, panel_style = panels[index // 3]
+        bottom += blend_opaque(rendered, panel_sprite.sample(panel_rect, slot, panel_style))
+    bottom /= len(FORMATION_SLOT_X)
+    return Image.fromarray(np.rint(bottom).clip(0, 255).astype(np.uint8), "RGB")
+
+
 
 def compose_portrait_layers(
   painting: Image.Image,
   background: str | Path | Image.Image,
-  portrait_background: str | Path | Image.Image,
+  portrait_background: str | Path | Image.Image | None = None,
   *,
+  formation_backdrop: Image.Image | None = None,
   ui_scale: float = UI_SCALE,
 ) -> tuple[Image.Image, dict[str, Any]]:
-  """Layer ordering: black -> fleet_bg center -> rarity background -> painting.
+  """Composite the fixed portrait crop over the selected rarity Sprite.
 
   ``painting`` MUST already be an RGBA 154x190 crop, not a complete painting.
   """
   if painting.size != PORTRAIT_SIZE:
     raise ValueError(f"Expected warped painting size {PORTRAIT_SIZE}, got {painting.size}")
   rarity, background_matrix = _background_warp(_load_image(background), ui_scale=ui_scale)
-  sprite = _load_portrait_bg(portrait_background)
-  portrait_rgba = _portrait_bg_center_rgba(sprite)
-  result = Image.new("RGBA", PORTRAIT_SIZE, (0, 0, 0, 255))
-  result.alpha_composite(Image.new("RGBA", PORTRAIT_SIZE, portrait_rgba))
+  if formation_backdrop is not None:
+    if formation_backdrop.size != PORTRAIT_SIZE:
+      raise ValueError(f"Expected FormationUI backdrop size {PORTRAIT_SIZE}")
+    result = formation_backdrop.convert("RGBA")
+    ui_meta = {"bottom_layer": "formationui_six_slot_mean"}
+  else:
+    if portrait_background is None:
+      raise ValueError("Missing portrait background")
+    sprite = _load_portrait_bg(portrait_background)
+    portrait_rgba = _portrait_bg_center_rgba(sprite)
+    result = Image.new("RGBA", PORTRAIT_SIZE, (0, 0, 0, 255))
+    result.alpha_composite(Image.new("RGBA", PORTRAIT_SIZE, portrait_rgba))
+    ui_meta = {"fleet_bg_center_rgba": list(portrait_rgba), "bottom_layer": [0, 0, 0]}
   result.alpha_composite(rarity)
   result.alpha_composite(painting.convert("RGBA"))
   return result.convert("RGB"), {
-    "fleet_bg_center_rgba": list(portrait_rgba),
+    **ui_meta,
     "background_matrix": background_matrix.tolist(),
-    "bottom_layer": [0, 0, 0],
     "output_size": list(PORTRAIT_SIZE),
   }
 
@@ -335,6 +512,7 @@ def render_portrait_roi(
     *,
     background: str | Path | Image.Image,
     portrait_background: str | Path | Image.Image | None = None,
+    formation_backdrop: Image.Image | None = None,
     ui_scale: float = 2.0 / 3.0,
     padding: int = DEFAULT_PADDING,
 ) -> tuple[Image.Image, dict[str, Any]]:
@@ -350,12 +528,13 @@ def render_portrait_roi(
             f"roi={roi_meta['roi_box_full_canvas']}, "
             f"matrix={matrix.tolist()}"
         )
-    if portrait_background is None:
+    if portrait_background is None and formation_backdrop is None:
         from .asset_plan import UI_BUNDLES
 
         portrait_background = Path(az.path) / UI_BUNDLES["portrait"]
     final, ui_meta = compose_portrait_layers(
         painting, background, portrait_background, ui_scale=ui_scale,
+        formation_backdrop=formation_backdrop,
     )
     return final, {
         "prefab": Path(az.prefab).as_posix(),

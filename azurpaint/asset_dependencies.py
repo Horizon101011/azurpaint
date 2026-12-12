@@ -91,11 +91,12 @@ class PaintingDependencies:
             for path in self._index.manifest_dependencies if path.startswith("painting/")
         }
 
-    def get(self, painting: str) -> tuple[str, ...]:
+    def get(self, painting: str, *, face_bundle: str | None = None, infer_face: bool = True) -> tuple[str, ...]:
         path = f"painting/{painting}".lower()
         try:
             resources = self._index.painting_resources(
                 path, has_asset=lambda candidate: (self.assets / candidate).is_file(),
+                face_bundle=face_bundle, infer_face=infer_face,
             )
         except KeyError:
             return ()

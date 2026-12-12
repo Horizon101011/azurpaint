@@ -10,7 +10,7 @@ mask those UI overlays.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image
 
 from .icon_ui import _over, _refid, _rgba_image
+from .native_ui import SimpleImage, SpriteBundle, blend_opaque, load_simple_images, pixel_centers
 
 
 OUTPUT_SIZE = (59, 59)
@@ -262,6 +263,8 @@ class SquareIconRenderer:
         self.ui_scale = ui_scale
         self.icon_roi_origin = icon_roi_origin
         self._background_cache: dict[Path, Image.Image] = {}
+        self._native_styles: tuple[SimpleImage, ...] | None = None
+        self._native_backgrounds: dict[Path, SpriteBundle] = {}
 
     def render(
         self,
@@ -287,6 +290,60 @@ class SquareIconRenderer:
         )
         metadata.update(sprite_bundle=str(sprite_bundle), ui_bundle=str(self.ui_bundle))
         return output, metadata
+
+    def render_native(
+        self,
+        sprite_bundle: str | Path,
+        background_bundle: str | Path,
+        *,
+        expected_name: str | None = None,
+        background_name: str | None = None,
+        backdrop_bundle: str | Path | None = None,
+    ) -> tuple[Image.Image, dict[str, Any]]:
+        """Render WeaponFrames, the icon's UI Shadow, and the aspect-correct icon."""
+        if backdrop_bundle is not None:
+            raise ValueError("Native SquareIcon rendering does not take a dockyard backdrop bundle")
+        if self._native_styles is None:
+            self._native_styles = load_simple_images(
+                self.ui_bundle, ("shiptpl", "icon_bg"), ("shiptpl", "icon_bg", "icon")
+            )
+        background_style, icon_style = self._native_styles
+        background_path = Path(background_bundle)
+        if background_path not in self._native_backgrounds:
+            self._native_backgrounds[background_path] = SpriteBundle(background_path)
+        rarity = self._native_backgrounds[background_path].get(background_name)
+        icon = SpriteBundle(sprite_bundle).get(expected_name)
+
+        grid = pixel_centers(OUTPUT_SIZE)
+        scale = self.ui_scale * self.geometry.local_scale
+        x, y = self.icon_roi_origin
+        background = self.geometry.background
+        portrait = self.geometry.portrait
+        bg_rect = (
+            x + (background.x - portrait.x) * scale, y + (background.y - portrait.y) * scale,
+            background.width * scale, background.height * scale,
+        )
+        width, height = portrait.width * scale, portrait.height * scale
+        rgb = blend_opaque(np.zeros(3, dtype=np.float32), rarity.sample(bg_rect, grid, background_style))
+        shadow = icon_style.shadow
+        if shadow is not None:
+            dx, dy = shadow.offset
+            shadow_alpha = shadow.color[3] * (icon_style.color[3] if shadow.use_graphic_alpha else 1)
+            shadow_color = (*shadow.color[:3], shadow_alpha)
+            shadow_style = replace(icon_style, color=shadow_color)
+            shadow_rect = (x + dx * scale, y + dy * scale, width, height)
+            rgb = blend_opaque(rgb, icon.sample(shadow_rect, grid, shadow_style))
+        rgb = blend_opaque(rgb, icon.sample((x, y, width, height), grid, icon_style))
+        return Image.fromarray(rgb.astype(np.uint8), "RGB"), {
+            "output_size": list(OUTPUT_SIZE),
+            "ui_scale": self.ui_scale,
+            "icon_roi_origin": list(self.icon_roi_origin),
+            "prefab_geometry": self.geometry.as_dict(),
+            "sprite_bundle": str(sprite_bundle),
+            "ui_bundle": str(self.ui_bundle),
+            "background_bundle": str(background_path),
+            "background_name": rarity.name,
+        }
 
 
 def _same_geometry(a: SquareIconGeometry, b: SquareIconGeometry) -> bool:

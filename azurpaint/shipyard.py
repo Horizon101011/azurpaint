@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from .icon_ui import _over, _refid, _rgba_image
+from .native_ui import RGB, SimpleImage, SpriteBundle, blend_opaque, load_simple_images, pixel_centers
 
 
 OUTPUT_SIZE = (80, 80)
@@ -275,6 +276,9 @@ class ShipyardIconRenderer:
         self.geometry = load_shipcard_geometry(card_bundle)
         self.ui_scale = ui_scale
         self.icon_roi_origin = icon_roi_origin
+        self._native_styles: tuple[SimpleImage, ...] | None = None
+        self._native_backgrounds: dict[Path, SpriteBundle] = {}
+        self._backdrop_colors: dict[Path, RGB] = {}
 
     def render(self, sprite_bundle: str | Path,
                rarity_background: Image.Image | str | Path,
@@ -288,6 +292,58 @@ class ShipyardIconRenderer:
         meta["sprite_bundle"] = str(sprite_bundle)
         meta["card_bundle"] = str(self.card_bundle)
         return image, meta
+
+    def render_native(
+        self,
+        sprite_bundle: str | Path,
+        background_bundle: str | Path,
+        *,
+        expected_name: str | None = None,
+        background_name: str | None = None,
+        backdrop_bundle: str | Path | None = None,
+    ) -> tuple[Image.Image, dict[str, Any]]:
+        """Composite the original Sprites over the dockyard backdrop's mean RGB."""
+        if backdrop_bundle is None:
+            raise ValueError("Native ShipyardIcon rendering requires the dockyard backdrop bundle")
+        if self._native_styles is None:
+            self._native_styles = load_simple_images(
+                self.card_bundle, ("ShipCardTpl", "content", "bg"),
+                ("ShipCardTpl", "content", "ship_icon"),
+            )
+        backdrop_path = Path(backdrop_bundle)
+        if backdrop_path not in self._backdrop_colors:
+            self._backdrop_colors[backdrop_path] = SpriteBundle(backdrop_path).get("dockyard_bg").opaque_mean()
+        background_path = Path(background_bundle)
+        if background_path not in self._native_backgrounds:
+            self._native_backgrounds[background_path] = SpriteBundle(background_path)
+
+        color = self._backdrop_colors[backdrop_path]
+        rarity = self._native_backgrounds[background_path].get(background_name)
+        icon = SpriteBundle(sprite_bundle).get(expected_name)
+        grid = pixel_centers(OUTPUT_SIZE)
+        rgb = np.rint(np.asarray(color, dtype=np.float32))
+        for sprite, rect, style in zip(
+            (rarity, icon), (self.geometry.background, self.geometry.icon), self._native_styles
+        ):
+            scale = self.ui_scale
+            dest = (
+                self.icon_roi_origin[0] + (rect.x - self.geometry.icon.x) * scale,
+                self.icon_roi_origin[1] + (rect.y - self.geometry.icon.y) * scale,
+                rect.width * scale, rect.height * scale,
+            )
+            rgb = blend_opaque(rgb, sprite.sample(dest, grid, style))
+        return Image.fromarray(rgb.astype(np.uint8), "RGB"), {
+            "output_size": list(OUTPUT_SIZE),
+            "ui_scale": self.ui_scale,
+            "icon_roi_origin": list(self.icon_roi_origin),
+            "prefab_geometry": self.geometry.as_dict(),
+            "sprite_bundle": str(sprite_bundle),
+            "card_bundle": str(self.card_bundle),
+            "background_bundle": str(background_path),
+            "background_name": rarity.name,
+            "backdrop_bundle": str(backdrop_path),
+            "backdrop_mean_rgb": list(color),
+        }
 
 
 def render_shipyard_bundle(

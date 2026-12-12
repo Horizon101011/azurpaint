@@ -11,6 +11,8 @@ from PIL import Image
 
 from azurpaint import portrait
 from azurpaint import portrait_roi
+from azurpaint.classes.MeshImage import sprite_ui_image
+from azurpaint.main import Azurpaint
 
 
 @dataclass
@@ -36,7 +38,7 @@ class Root:
     def get_biggset_size(self):
         return SimpleNamespace(as_size=lambda: self.size)
 
-    def yield_layers(self):
+    def yield_layers(self, *, include_hx=True):
         yield from self.layers
 
 
@@ -173,8 +175,8 @@ def test_ui_render_roi_matches_full_pipeline():
         path = Path("/not/needed")
         prefab = Path("painting/test")
 
-        def create(self, *, trim, downscale):
-            canvas_calls.append((trim, downscale))
+        def create(self, *, trim, downscale, include_hx):
+            canvas_calls.append((trim, downscale, include_hx))
             canvas = Image.new("RGBA", root.size, (0, 0, 0, 0))
             for layer in root.yield_layers():
                 canvas.alpha_composite(layer.image, layer.global_offset.as_size())
@@ -185,11 +187,57 @@ def test_ui_render_roi_matches_full_pipeline():
     roi_icon, meta = portrait_roi.render_portrait_roi(Az(), background=rarity_bg, portrait_background=portrait_bg)
     assert canvas_calls == [], "ROI path must never call az.create()"
     full_icon, _ = portrait.render_portrait(Az(), background=rarity_bg, portrait_background=portrait_bg)
-    assert canvas_calls == [(False, False)]
+    assert canvas_calls == [(False, False, False)]
     assert_warp_equivalent(roi_icon, full_icon)
     assert meta["painting_canvas_size"] == [1000, 1200]
     assert meta["roi"]["roi_pixel_fraction"] < 0.5
     assert meta["roi"]["intersecting_layers"] > 0
+
+
+def test_formation_backdrop_visible_through_uncovered_pixels():
+    size = portrait_roi.PORTRAIT_SIZE
+    painting = Image.new("RGBA", size)
+    painting.putpixel((0, 0), (255, 0, 0, 255))
+    rarity = Image.new("RGBA", (180, 256))
+    formation = Image.new("RGB", size, (38, 43, 45))
+    result, meta = portrait_roi.compose_portrait_layers(
+        painting, rarity, None, formation_backdrop=formation,
+    )
+    assert result.getpixel((0, 0)) == (255, 0, 0)
+    assert result.getpixel((0, 1)) == (38, 43, 45)
+    assert formation.getpixel((0, 0)) == (38, 43, 45)
+    assert meta["bottom_layer"] == "formationui_six_slot_mean"
+
+
+def test_portrait_configured_face_uses_exact_sprite():
+    assets = Path(__file__).parent / "AssetBundles"
+    for expression in (None, "1"):
+        az = Azurpaint(assets, "painting/tashigan", default_expression=expression)
+        az.load_dependencies()
+        face = az.gameobject.find_child("face")
+        assert face is not None
+        if expression is None:
+            assert not face.active and face.image is None
+        else:
+            assert face.active and face.image is not None
+            assert face._sprite is not None and face._sprite.m_Name == expression
+
+    az = Azurpaint(assets, "painting/tashigan", default_expression="not a Sprite")
+    az.load_dependencies()
+    with pytest.raises(ValueError, match="Missing configured face Sprite.*painting/tashigan"):
+        az.create()
+
+
+def test_face_sprite_retains_logical_rect_and_bottom_left_offset():
+    sprite = SimpleNamespace(
+        image=Image.new("RGBA", (2, 3), "red"),
+        m_Rect=SimpleNamespace(width=6, height=7),
+        m_SpriteAtlas=None,
+        m_RD=SimpleNamespace(textureRectOffset=Point(1, 2)),
+    )
+    result = sprite_ui_image(sprite)
+    assert result.size == (6, 7)
+    assert result.getchannel("A").getbbox() == (1, 2, 3, 5)
 
 
 def test_transparent_painting_fails_loudly(monkeypatch):

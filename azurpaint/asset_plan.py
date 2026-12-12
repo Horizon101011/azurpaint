@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,6 +17,30 @@ UI_BUNDLES = {
     "squareicon": "ui/levelfleetselectview",
 }
 KINDS = tuple(UI_BUNDLES)
+
+SCENE_BUNDLES = {
+    "portrait": ("ui/formationui", "ui/commonui_atlas", "commonbg/formation_bg"),
+    "shipyardicon": ("commonbg/dockyard_bg",),
+    "squareicon": (),
+}
+
+
+def native_rarity_bundle(kind: str, rarity_key: str) -> tuple[str, str]:
+    """Return the logical Bundle and Sprite names used by the chosen UI."""
+    if kind not in KINDS:
+        raise ValueError(f"Unknown icon kind: {kind!r}")
+    if not isinstance(rarity_key, str) or re.fullmatch(r"[1-9][0-9]*(?:_[01])?", rarity_key) is None:
+        raise ValueError(f"Invalid native rarity key: {rarity_key!r}")
+    if kind == "squareicon":
+        return "weaponframes", "bg" + rarity_key
+    name = "star_level_card_" + rarity_key
+    return "bg/" + name, name
+
+
+def native_icon_paths(kind: str, rarity_key: str) -> tuple[str, ...]:
+    """Return the shared, source-local inputs to native scene rendering."""
+    rarity_bundle, _ = native_rarity_bundle(kind, rarity_key)
+    return (UI_BUNDLES[kind], *SCENE_BUNDLES[kind], rarity_bundle)
 
 
 def painting_face_candidates(skin: str, *, force: bool = True) -> tuple[str, ...]:
@@ -116,17 +141,21 @@ class ClientAssetIndex:
 
     def plan(
         self, kind: str, main_path: str, *, has_asset: Callable[[str], bool] | None = None,
+        face_bundle: str | None = None, infer_face: bool = True,
     ) -> tuple[str, ...]:
         """Return the main bundle, its required inputs, and the UI prefab."""
         _validate_main(kind, main_path)
         shared = UI_BUNDLES[kind]
         if kind != "portrait":
             return (main_path, shared)
-        deps = self.painting_resources(main_path, has_asset=has_asset) - {main_path, shared}
+        deps = self.painting_resources(
+            main_path, has_asset=has_asset, face_bundle=face_bundle, infer_face=infer_face,
+        ) - {main_path, shared}
         return (main_path, *sorted(deps), shared)
 
     def painting_resources(
         self, painting_path: str, *, has_asset: Callable[[str], bool] | None = None,
+        face_bundle: str | None = None, infer_face: bool = True,
     ) -> set[str]:
         """Resolve a Painting variant, including textures linked through the Lua table."""
         painting_path = normalize_painting_path(painting_path)
@@ -143,8 +172,10 @@ class ClientAssetIndex:
             for prefab in self.linker[painting_path]:
                 resources.update(self.dependent.get(prefab, {prefab}))
 
+        if face_bundle is not None:
+            resources.add(face_bundle)
         resources = self._dependency_closure(resources)
-        if not any(path.startswith("paintingface/") for path in resources):
+        if infer_face and not any(path.startswith("paintingface/") for path in resources):
             available = self.manifest_dependencies.__contains__ if has_asset is None else has_asset
             skin = painting_path.removeprefix("painting/")
             for face in painting_face_candidates(skin):

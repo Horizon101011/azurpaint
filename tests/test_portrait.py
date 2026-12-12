@@ -94,14 +94,14 @@ def test_render_portrait_keeps_upstream_create_untrimmed():
         prefab = Path("painting/demo")
         gameobject = root
 
-        def create(self, *, trim, downscale):
-            options.append((trim, downscale))
+        def create(self, *, trim, downscale, include_hx):
+            options.append((trim, downscale, include_hx))
             return raw
 
     rarity = Image.new("RGBA", (180, 256), (0, 0, 0, 0))
     bg = Image.new("RGBA", (62, 77), (255, 255, 255, 26))
     result, metadata = portrait.render_portrait(FakeAzurpaint(), background=rarity, portrait_background=bg)
-    assert options == [(False, False)]
+    assert options == [(False, False, False)]
     assert result.size == portrait.PORTRAIT_SIZE
     assert result.getpixel((77, 184))[0] > 200
     assert metadata["painting_canvas_size"] == [800, 900]

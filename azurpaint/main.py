@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from enum import Enum
 from pathlib import Path
 
 from PIL import Image
@@ -7,15 +8,31 @@ from .classes import AssetReader, GameObject
 from .types import PathLike
 
 
+class _FaceDefault(Enum):
+  LEGACY = "legacy"
+
+
 class Azurpaint:
   path: Path
   prefab: Path
   reader: AssetReader
 
-  def __init__(self, path: PathLike, prefab: PathLike) -> None:
+  def __init__(
+    self,
+    path: PathLike,
+    prefab: PathLike,
+    *,
+    default_expression: str | None | _FaceDefault = _FaceDefault.LEGACY,
+  ) -> None:
+    """Load a Painting, optionally applying its configured portrait expression.
+
+    An explicit empty expression hides the face layer. Omitting the argument
+    retains the standalone renderer's ordinary expression initialization.
+    """
     self.path = Path(path)
     self.prefab = Path(prefab)
     self.reader = AssetReader(path=path, prefab=prefab)
+    self._default_expression = default_expression
 
   def __repr__(self) -> str:
     return f"<{self.__class__.__name__} prefab={self.prefab.as_posix()!r}>"
@@ -43,18 +60,43 @@ class Azurpaint:
   @property
   def gameobject(self) -> GameObject:
     if not hasattr(self, "_gameobject"):
-      self._gameobject = GameObject(self.reader, self.reader.root)
-      self._gameobject.retrieve_children()
-      if "0" in self.face:
-        face = self._gameobject.find_child("face")
+      legacy_face = self._default_expression is _FaceDefault.LEGACY
+      gameobject = GameObject(self.reader, self.reader.root, legacy_face=legacy_face)
+      gameobject.retrieve_children()
+      if legacy_face and "0" in self.face:
+        face = gameobject.find_child("face")
         if face is not None and face.RectTransform is not None and face.image is None:
           # A prefab may start with its face slot disabled. Use the ordinary
           # expression switch before computing the canvas and crop geometry.
           face.change_face(self.face["0"])
-      self._gameobject.calculate_local_offset()
-      self._gameobject.calculate_global_offset()
+      elif isinstance(self._default_expression, str) and self._default_expression:
+        self._apply_default_expression(gameobject, self._default_expression)
+      gameobject.calculate_local_offset()
+      gameobject.calculate_global_offset()
+      self._gameobject = gameobject
 
     return self._gameobject
+
+  def _apply_default_expression(self, gameobject: GameObject, expression: str) -> None:
+    face = next((child for child in gameobject.children if child.name == "face"), None)
+    if face is None:
+      return
+
+    sprite = self.face.get(expression)
+    if sprite is None:
+      raise ValueError(
+        f"Missing configured face Sprite {expression!r} for {self.prefab.as_posix()}"
+      )
+    if not face.set_face_sprite(sprite, use_sprite_rect=True):
+      raise ValueError(
+        f"Could not apply configured face Sprite {expression!r} to {self.prefab.as_posix()}"
+      )
+
+    sub_sprite = self.face.get(f"{expression}_sub")
+    if sub_sprite is not None:
+      sub_face = next((child for child in face.children if child.name == "face_sub"), None)
+      if sub_face is not None:
+        sub_face.set_face_sprite(sub_sprite, use_sprite_rect=True)
 
   def load_dependencies(self, force_face_load: bool = True) -> None:
     """

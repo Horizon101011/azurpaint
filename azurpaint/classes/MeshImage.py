@@ -26,6 +26,23 @@ def sprite_texture_image(sprite: classes.Sprite) -> Image.Image | None:
   return None
 
 
+def sprite_ui_image(sprite: classes.Sprite) -> Image.Image:
+  """Place a cropped Sprite inside the transparent bounds of its logical rect."""
+  image = sprite.image.convert("RGBA")
+  width, height = round(sprite.m_Rect.width), round(sprite.m_Rect.height)
+  if image.size == (width, height):
+    return image
+
+  data = sprite.m_RD
+  if sprite.m_SpriteAtlas:
+    atlas = sprite.m_SpriteAtlas.deref_parse_as_object()
+    data = next(entry for key, entry in atlas.m_RenderDataMap if key == sprite.m_RenderDataKey)
+  offset = data.textureRectOffset
+  canvas = Image.new("RGBA", (width, height))
+  canvas.paste(image, (round(offset.x), height - round(offset.y) - image.height))
+  return canvas
+
+
 class MeshImage:
   reader: AssetReader
 

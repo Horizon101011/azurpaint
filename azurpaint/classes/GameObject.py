@@ -15,7 +15,7 @@ from ..exception import (
   TransformNotFound,
 )
 from .AssetReader import AssetReader
-from .MeshImage import MeshImage, sprite_texture_image
+from .MeshImage import MeshImage, sprite_texture_image, sprite_ui_image
 from .RectTransform import RectTransform as TypeRectTransform
 from .Vector2 import Vector2
 
@@ -46,12 +46,21 @@ class GameObject:
     reader: AssetReader,
     gameobject: UnityGameObject,
     parent: "GameObject | None" = None,
+    *,
+    legacy_face: bool = True,
   ) -> None:
     self.reader = reader
+    self._legacy_face = legacy_face
 
     self.name = gameobject.m_Name
     self.path_id = getattr(gameobject, "path_id", -1)
     self.active = bool(gameobject.m_IsActive)
+    if not legacy_face and parent is not None and (
+      (self.name == "face" and parent.is_root)
+      or (self.name == "face_sub" and parent.name == "face"
+          and parent.parent is not None and parent.parent.is_root)
+    ):
+      self.active = False
     self.parent = parent
     self.children = []
 
@@ -144,6 +153,9 @@ class GameObject:
 
       return gameobject.change_face(path_id=path_id)
 
+    return self.set_face_sprite(path_id)
+
+  def set_face_sprite(self, path_id: int, *, use_sprite_rect: bool = False) -> bool:
     if self.parent is not None and not self.parent._render_enabled:
       return False
 
@@ -152,7 +164,7 @@ class GameObject:
     if not sprite:
       return False
 
-    image = sprite_texture_image(sprite)
+    image = sprite_ui_image(sprite) if use_sprite_rect else sprite_texture_image(sprite)
     if image is None:
       return False
 
@@ -166,7 +178,9 @@ class GameObject:
 
     size_delta = self.RectTransform.size_delta
 
-    if size_delta.is_bigger(self.size):
+    if size_delta.is_bigger(self.size) or (
+      use_sprite_rect and size_delta != self.size and size_delta.x > 0 and size_delta.y > 0
+    ):
       self.image = self.image.resize(size_delta.as_size(), Image.Resampling.LANCZOS)
       self.size = Vector2.from_value(self.image.size)
 
@@ -206,6 +220,7 @@ class GameObject:
         reader=self.reader,
         gameobject=child_object,  # type: ignore
         parent=self,
+        legacy_face=self._legacy_face,
       )
 
       if recursive:
